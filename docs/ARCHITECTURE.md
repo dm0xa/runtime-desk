@@ -65,6 +65,8 @@ The container client layer. Three process-wide values route commands: `ENDPOINT`
 
 `run_output()` treats a zero-exit run that printed only to stderr as a failure: that is the client printing usage over lost argv, and an empty table would claim an empty daemon.
 
+`prune_stream(opts, on_event)` runs the selected prune jobs in order and reports each one twice — `running`, then `ok` or `failed` — because a prune CLI prints nothing until a job ends; the combined output is still the command's return value. Both process-wide route values are captured before the first job, so a profile switch mid-run cannot send the remaining jobs to another daemon.
+
 `image_platforms(ids)` answers the Images table's architecture column with one batched `image inspect`: the list format carries no platform, the inspect costs 0.8 s for 26 images, and the frontend asks again only when the set of ids changes. Ids are digest-shaped (12–64 lowercase hex, optionally `sha256:`) before they reach argv; a name or a leading dash is dropped rather than inspected.
 
 The rest is parsing and one-line wrappers, pinned with `--format` templates.
@@ -148,7 +150,7 @@ The menu-bar item: the bundle icon plus a menu that names the selected profile a
 - the global refresh (15 s, 60 s with the event stream live), per-profile status/config loads, and Machine's 15 s diagnostics poll
 - `act()` and notices
 - dashboard layout, edit mode and drag reorder
-- prune and create-profile dialogs
+- the prune dialog, its background progress job (a floating card that survives navigation and minimizes to a pill), and the create-profile dialog
 - shortcuts and the `menu` event
 - the global search index
 - the gate decision (`__blocked`, `__waiting`, `__podman-waiting`, or the real page)

@@ -457,9 +457,16 @@ async fn compose_list_cmd() -> R<Vec<tools::ComposeProject>> { blocking(tools::c
 #[tauri::command]
 async fn lima_vms_cmd() -> Vec<tools::LimaVm> { blocking(|| Ok(tools::lima_vms())).await.unwrap_or_default() }
 
+/// Prune reports every step through `on_event` so the window can show progress in a card it
+/// keeps after the dialog closes; the returned string is the same combined CLI output.
 #[tauri::command]
-async fn docker_prune_cmd(opts: docker::PruneOpts) -> R<String> {
-    blocking(move || docker::prune(&opts)).await
+async fn docker_prune_cmd(opts: docker::PruneOpts, on_event: Channel<String>) -> R<String> {
+    blocking(move || {
+        docker::prune_stream(&opts, |event| {
+            serde_json::to_string(event).map(|json| on_event.send(json).is_ok()).unwrap_or(false)
+        })
+    })
+    .await
 }
 
 #[tauri::command]

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "./App.css";
 import type { AppRelease, CleanupReport, ComposeProject, Container, Counts, DiskUsage, Image, ImagePlatform, LimaVm, Network, NetworkMapEntry, PodmanContainer, PodmanDiskUsage, PodmanImage, PodmanMachine, PodmanNetwork, PodmanVolume, Profile, ProfileConfig, Status, SystemStatus, VersionInfo, VmDiagnostics, Volume, VolumeSize } from "./types";
@@ -25,6 +25,7 @@ import { ArrowUpRightIcon, BracesIcon, BroomIcon, CoffeeIcon, ContainerIcon, Cop
 import { TagBadges } from "./components/TagBadges";
 import { InvestigatorPage, type Subject } from "./components/InvestigatorPage";
 import { Notices, type Notice } from "./components/Notices";
+import { EMPTY_PRUNE_JOB, PruneProgress, applyPruneEvent, type PruneEventMsg, type PruneJob } from "./components/PruneProgress";
 import { VolumeTreemap } from "./components/VolumeTreemap";
 import { NetworkGraph } from "./components/NetworkGraph";
 import { TOOLS, TOOL_GROUPS, featureGate, isSystemStatus, toolsFor, toolsInGroup, type FeatureId, type ToolKey } from "./dependencies";
@@ -455,6 +456,11 @@ function App() {
   const [networkScope, setNetworkScope] = useState<NetworkScope | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [showPrune, setShowPrune] = useState(false);
+  /** A prune runs as a background job with its own card: App state, so switching pages or
+   *  closing the dialog never stops the progress from being readable. */
+  const [pruneJob, setPruneJob] = useState<PruneJob | null>(null);
+  const pruneRunRef = useRef(false);
+  const pruneRunning = !!pruneJob && !pruneJob.done;
   const [showDelete, setShowDelete] = useState(false);
   const [showColimaPrune, setShowColimaPrune] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState("");
@@ -1578,6 +1584,41 @@ function App() {
     } catch (e) { reportProblem(e); }
     finally { setBusy(false); }
   }
+  function openPrune() {
+    if (pruneRunRef.current) return;
+    setShowPrune(true);
+  }
+  /** Starts the selected prune as a background job: the dialog closes, and the floating card
+   *  reports each stage while every page stays usable. */
+  async function startPrune() {
+    if (pruneRunRef.current) return;
+    pruneRunRef.current = true;
+    setShowPrune(false);
+    setPruneJob({ ...EMPTY_PRUNE_JOB });
+    let settled = false;
+    const channel = new Channel<string>();
+    channel.onmessage = (line: string) => {
+      let ev: PruneEventMsg;
+      try { ev = JSON.parse(line) as PruneEventMsg; } catch { return; }
+      if (ev.kind === "done") settled = true;
+      setPruneJob((job) => (job ? applyPruneEvent(job, ev) : job));
+    };
+    try {
+      await invoke<string>("docker_prune_cmd", { opts: pruneOpts, onEvent: channel });
+    } catch (e) {
+      // A total failure already carries its own `done` event; only an unrecorded one needs a notice.
+      if (!settled) {
+        setPruneJob((job) => (job ? { ...job, running: false, done: true, error: String(e), minimized: false } : job));
+        reportProblem(e);
+      }
+    } finally {
+      pruneRunRef.current = false;
+    }
+    await refresh(selected, undefined, true);
+    await loadStatus(selected);
+    setCleanupNonce((n) => n + 1);
+  }
+
   // The tray registers its listener once; rebinding here keeps Start/Stop on the profile that
   // is selected now, and makes `act` refresh and report against that same profile.
   trayActionRef.current = (action) => {
@@ -2101,7 +2142,7 @@ function App() {
   }
   // The prune dialog covers volumes too, so the volumes list offers it like its siblings.
   if (shownTab === "containers" || shownTab === "images" || shownTab === "volumes") {
-    headerActions.push({ id: "prune", icon: <BroomIcon size={16} />, label: "Prune unused data", disabled: busy, onClick: () => setShowPrune(true) });
+    headerActions.push({ id: "prune", icon: <BroomIcon size={16} />, label: pruneRunning ? "Prune already running" : "Prune unused data", disabled: busy || pruneRunning, onClick: openPrune });
   }
   if (shownTab === "networks" || shownTab === "podman-networks") {
     headerActions.push({
@@ -2521,10 +2562,11 @@ function App() {
               report={cleanupCache?.profile === selected ? cleanupCache.report : null}
               loading={cleanupLoading}
               busy={busy}
+              pruneRunning={pruneRunning}
               profile={selected}
               running={selectedRunning}
               readAt={cleanupCache?.profile === selected ? cleanupCache.at : null}
-              onPrune={() => setShowPrune(true)}
+              onPrune={openPrune}
               onRescan={() => setCleanupNonce((n) => n + 1)}
               onRemoveImage={(id) => act(() => invoke("image_remove_cmd", { id }), "Image removed")}
               onRemoveVolume={(name) => act(() => invoke("volume_remove_cmd", { name }), "Volume removed")}
@@ -3540,6 +3582,14 @@ function App() {
           </div>
         </div>
       </div>
+      {pruneJob && (
+        <PruneProgress
+          job={pruneJob}
+          onMinimize={() => setPruneJob((job) => (job ? { ...job, minimized: true } : job))}
+          onExpand={() => setPruneJob((job) => (job ? { ...job, minimized: false } : job))}
+          onDismiss={() => setPruneJob((job) => (job && !job.running ? null : job))}
+        />
+      )}
       <div className="statusbar" inert={showOnboarding || undefined}>
         <span>
           {!(countsRead && !listsFailed) ? (
@@ -3674,7 +3724,7 @@ function App() {
               <span className="muted">{selectedCount} of 6 categories selected</span>
               <div style={{ display: "flex", gap: 8 }}>
                 <button className="btn ghost" onClick={() => setShowPrune(false)}>Cancel</button>
-                <button className="btn danger" disabled={busy || selectedCount === 0} onClick={() => act(async () => { await invoke("docker_prune_cmd", { opts: pruneOpts }); setShowPrune(false); })}>Prune selected</button>
+                <button className="btn danger" disabled={busy || selectedCount === 0} onClick={() => void startPrune()}>Prune selected</button>
               </div>
             </div>
         </Dialog>

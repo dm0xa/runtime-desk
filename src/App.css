@@ -805,7 +805,7 @@ pre, pre *, code, input, textarea, .table td, .kv, .logs {
 .help-row > span:last-child { color: var(--text); display: inline-flex; align-items: center; gap: 4px; }
 kbd { background: var(--panel-2); border: none; border-radius: 5px; padding: 1px 6px; font-family: ui-monospace, "SF Mono", "JetBrains Mono", monospace; font-size: 11px; color: var(--text); box-shadow: inset 0 -1px 0 var(--sep); }
 @media (prefers-reduced-motion: reduce) {
-  .spin, .busy-bar, .activity-bar > span, .spark, .card-action, .strip-action, .search-field input, .volume-cell-ghost::after, .cleanup-skeleton::after, .spark-skeleton::after, .inv-member-row, .group-chart-band, .group-chart-edge, .group-chart-secondary { animation: none !important; transition: none !important; }
+  .spin, .prune-spin, .prune-bar.running::after, .busy-bar, .activity-bar > span, .spark, .card-action, .strip-action, .search-field input, .volume-cell-ghost::after, .cleanup-skeleton::after, .spark-skeleton::after, .inv-member-row, .group-chart-band, .group-chart-edge, .group-chart-secondary { animation: none !important; transition: none !important; }
   .onboarding-rotor, .onboarding-rotor-word { transition: none !important; }
   html { scroll-behavior: auto !important; }
 }
@@ -1778,6 +1778,71 @@ html.widget-drag .span-btn { opacity: 0.65; transition: none; }
   background: none; color: var(--muted); font-size: 15px; line-height: 1; cursor: pointer;
 }
 .notice-close:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+
+/* --- Prune progress: a background task, not a modal ---
+   A prune runs for minutes. Closing the dialog must not hide that it is still running, so
+   the card floats over the page corner and minimizes to one row; every page stays usable
+   while it works. The bar counts finished stages, and a sweep inside it keeps it alive
+   because docker prune prints nothing between a stage's start and its end. */
+.prune-card {
+  position: fixed; right: 20px; bottom: 40px; z-index: 45; width: 340px; max-width: calc(100vw - 40px);
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px 12px 10px; border-radius: 12px; background: var(--panel); box-shadow: var(--shadow-pop);
+}
+.prune-card-head { display: flex; align-items: flex-start; gap: 8px; }
+.prune-card-icon {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; border-radius: 6px; color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.prune-card.failed .prune-card-icon { color: var(--red-text); background: color-mix(in srgb, var(--red) 16%, transparent); }
+.prune-card-heading { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.prune-card-title { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.prune-card-sub { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+.prune-card-tools { display: flex; align-items: center; gap: 2px; margin: -4px -4px 0 0; }
+.icon-plain.prune-card-btn { width: 22px; height: 22px; }
+.prune-bar { position: relative; height: 4px; border-radius: 999px; background: var(--panel-2); overflow: hidden; }
+.prune-bar-fill { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width var(--dur) var(--ease); }
+.prune-card.failed .prune-bar-fill { background: var(--red); }
+.prune-bar.running::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 30%;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 60%, transparent), transparent);
+  animation: prune-sweep 1.5s linear infinite;
+}
+@keyframes prune-sweep { from { transform: translateX(-100%); } to { transform: translateX(430%); } }
+.prune-steps { display: flex; flex-direction: column; gap: 3px; }
+.prune-step { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text); }
+.prune-step-icon { display: inline-flex; align-items: center; justify-content: center; width: 14px; flex: none; color: var(--green-text); }
+.prune-step.running .prune-step-icon { color: var(--muted); }
+.prune-step.failed .prune-step-icon, .prune-step.failed .prune-step-label { color: var(--red-text); }
+.prune-step-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prune-step-note { margin-left: auto; color: var(--red-text); font-size: 11px; }
+.prune-spin {
+  display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 30%, transparent); border-top-color: var(--accent);
+  animation: icon-spin 0.8s linear infinite;
+}
+.prune-details-toggle { margin-left: -6px; align-self: flex-start; }
+.prune-log {
+  margin: 0; max-height: 132px; overflow: auto; padding: 8px 10px; border-radius: 6px;
+  background: var(--bg-primary); box-shadow: inset 0 0 0 0.5px var(--sep);
+  font-family: ui-monospace, "SF Mono", "JetBrains Mono", monospace; font-size: 11px;
+  line-height: 1.5; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
+}
+/* Minimized: one row that names the current stage and how far the run got. */
+.prune-card-min { flex-direction: row; align-items: center; gap: 6px; padding: 8px 8px 8px 10px; width: auto; max-width: 340px; }
+.prune-min-main { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; border: none; background: none; padding: 0; font: inherit; text-align: left; cursor: pointer; color: var(--text); }
+.prune-min-icon {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; border-radius: 5px; color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.prune-card-min.failed .prune-min-icon { color: var(--red-text); background: color-mix(in srgb, var(--red) 16%, transparent); }
+.prune-min-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.prune-min-title { font-size: 11.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prune-min-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prune-min-main > svg { flex: none; color: var(--muted); }
+@media (max-width: 1100px) { .prune-card { right: 16px; bottom: 38px; } }
 
 /* Network map: unused toggle, hover tracing, centered graph */
 .netmap-toggle { display: flex; justify-content: flex-start; }

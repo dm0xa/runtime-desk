@@ -649,35 +649,122 @@ pub struct PruneOpts {
     pub build_cache: bool,
 }
 
-/// The prune commands a dialog selection maps to. Pure, so the volume flag and the two image
-/// variants are pinned by a test instead of by a live daemon.
-fn prune_jobs(o: &PruneOpts) -> Vec<Vec<&'static str>> {
-    let mut jobs: Vec<Vec<&'static str>> = Vec::new();
-    if o.containers { jobs.push(vec!["container", "prune", "-f"]); }
-    if o.networks { jobs.push(vec!["network", "prune", "-f"]); }
-    if o.build_cache { jobs.push(vec!["builder", "prune", "-f"]); }
+/// The prune commands a dialog selection maps to, in the order they run. Each carries the
+/// label the progress card shows, so the argv and the sentence a user reads are pinned by
+/// the same column instead of drifting apart.
+fn prune_jobs(o: &PruneOpts) -> Vec<(&'static str, Vec<&'static str>)> {
+    let mut jobs: Vec<(&'static str, Vec<&'static str>)> = Vec::new();
+    if o.containers { jobs.push(("Stopped containers", vec!["container", "prune", "-f"])); }
+    if o.networks { jobs.push(("Unused networks", vec!["network", "prune", "-f"])); }
+    if o.build_cache { jobs.push(("Build cache", vec!["builder", "prune", "-f"])); }
     // Docker 23+ prunes only *anonymous* volumes without `-a`; the dialog lists named ones,
     // so this flag is what makes the promise true.
-    if o.volumes { jobs.push(vec!["volume", "prune", "-fa"]); }
-    if o.all_images { jobs.push(vec!["image", "prune", "-af"]); }
-    else if o.images { jobs.push(vec!["image", "prune", "-f"]); }
+    if o.volumes { jobs.push(("Unused volumes", vec!["volume", "prune", "-fa"])); }
+    if o.all_images { jobs.push(("All unused images", vec!["image", "prune", "-af"])); }
+    else if o.images { jobs.push(("Dangling images", vec!["image", "prune", "-f"])); }
     jobs
 }
 
-pub fn prune(o: &PruneOpts) -> Result<String, String> {
+/// One progress line for the prune card. A step is reported twice — `running`, then `ok` or
+/// `failed` — because a prune CLI gives no interim output, so the card names what is being
+/// pruned now instead of inventing a percentage inside a step.
+#[derive(Serialize, Clone, Default)]
+pub struct PruneEvent {
+    /// `start`, `step`, or `done`.
+    pub kind: &'static str,
+    /// 1-based step being reported; 0 on `start` and `done`.
+    pub index: usize,
+    pub total: usize,
+    pub label: &'static str,
+    /// `running`, `ok`, `failed`, or empty.
+    pub state: &'static str,
+    /// The step's own CLI output, capped: Docker prints the reclaimed total last.
+    pub output: String,
+    pub error: String,
+}
+
+const PRUNE_OUTPUT_CAP: usize = 2000;
+
+fn capped_output(s: &str) -> String {
+    if s.len() <= PRUNE_OUTPUT_CAP { return s.to_string(); }
+    let mut start = s.len() - PRUNE_OUTPUT_CAP;
+    while start < s.len() && !s.is_char_boundary(start) { start += 1; }
+    format!("…{}", &s[start..])
+}
+
+/// The client and endpoint one prune run keeps for all its jobs. Both are process-wide, so a
+/// profile switch mid-run would otherwise send the remaining jobs to a different daemon —
+/// pruning profile B after the user asked to prune profile A.
+struct ClientPin {
+    client: Client,
+    endpoint: Option<String>,
+}
+
+impl ClientPin {
+    fn capture() -> Self {
+        ClientPin {
+            client: CLIENT.read().map(|c| c.clone()).unwrap_or(Client::Docker),
+            endpoint: ENDPOINT.read().ok().and_then(|slot| slot.clone()),
+        }
+    }
+
+    /// A prune child: no deadline, and pinned arguments, never the globals it was built from.
+    fn run(&self, args: &[&str]) -> Result<String, String> {
+        let mut cmd = match &self.client {
+            Client::Docker => {
+                let mut c = Command::new("docker");
+                c.args(args);
+                if let Some(host) = &self.endpoint { c.env("DOCKER_HOST", host); }
+                c
+            }
+            Client::ColimaNerdctl(profile) => {
+                let mut c = Command::new("colima");
+                c.args(nerdctl_argv(profile, args));
+                c
+            }
+        };
+        run_output(&mut cmd, crate::proc::NO_LIMIT)
+    }
+}
+
+/// Runs the selected prune jobs in sequence, reporting each step. A failing job does not stop
+/// the rest, as before; the combined output is returned once every job has run.
+pub fn prune_stream(o: &PruneOpts, on_event: impl Fn(&PruneEvent) -> bool) -> Result<String, String> {
+    let jobs = prune_jobs(o);
+    let total = jobs.len();
+    let pin = ClientPin::capture();
+    let _ = on_event(&PruneEvent { kind: "start", total, ..Default::default() });
     let mut out = String::new();
     let mut errors = Vec::new();
-    for job in prune_jobs(o) {
-        match run_docker_wait(&job) {
-            Ok(s) => out.push_str(&s),
-            Err(e) => errors.push(e),
+    for (i, (label, args)) in jobs.iter().enumerate() {
+        let index = i + 1;
+        let _ = on_event(&PruneEvent { kind: "step", index, total, label, state: "running", ..Default::default() });
+        match pin.run(args) {
+            Ok(s) => {
+                out.push_str(&s);
+                let _ = on_event(&PruneEvent { kind: "step", index, total, label, state: "ok", output: capped_output(&s), ..Default::default() });
+            }
+            Err(e) => {
+                errors.push(e.clone());
+                let _ = on_event(&PruneEvent { kind: "step", index, total, label, state: "failed", error: capped_output(&e), ..Default::default() });
+            }
         }
     }
     if out.trim().is_empty() && !errors.is_empty() {
-        return Err(errors.join("\n"));
+        let error = errors.join("\n");
+        let _ = on_event(&PruneEvent { kind: "done", total, state: "failed", error: capped_output(&error), ..Default::default() });
+        return Err(error);
     }
     invalidate_disk_usage();
     if !errors.is_empty() { out.push_str("\nWarnings:\n"); out.push_str(&errors.join("\n")); }
+    let _ = on_event(&PruneEvent {
+        kind: "done",
+        total,
+        state: if errors.is_empty() { "ok" } else { "failed" },
+        output: capped_output(&out),
+        error: capped_output(&errors.join("\n")),
+        ..Default::default()
+    });
     Ok(out)
 }
 
@@ -1193,10 +1280,32 @@ mod tests {
     #[test]
     fn volume_prune_covers_named_volumes() {
         let jobs = super::prune_jobs(&super::PruneOpts { containers: false, networks: false, images: false, all_images: false, volumes: true, build_cache: false });
-        assert_eq!(jobs, vec![vec!["volume", "prune", "-fa"]]);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].0, "Unused volumes");
+        assert_eq!(jobs[0].1, vec!["volume", "prune", "-fa"]);
         let all = super::prune_jobs(&super::PruneOpts { containers: true, networks: true, images: false, all_images: true, volumes: true, build_cache: true });
-        assert!(all.iter().any(|j| j.as_slice() == ["image", "prune", "-af"]));
-        assert!(!all.iter().any(|j| j.as_slice() == ["image", "prune", "-f"]));
+        assert!(all.iter().any(|(label, argv)| label == &"All unused images" && argv.as_slice() == ["image", "prune", "-af"]));
+        assert!(!all.iter().any(|(_, argv)| argv.as_slice() == ["image", "prune", "-f"]));
+    }
+
+    /// Every step gets a label: an unnamed step would make the progress card say "Pruning…"
+    /// with no noun for a stage that can run for a minute.
+    #[test]
+    fn every_prune_step_is_named() {
+        let all = super::prune_jobs(&super::PruneOpts { containers: true, networks: true, images: true, all_images: true, volumes: true, build_cache: true });
+        assert_eq!(all.len(), 5);
+        assert!(all.iter().all(|(label, argv)| !label.is_empty() && !argv.is_empty()));
+        // The image variants are exclusive: `-af` already covers the dangling ids.
+        assert_eq!(all.iter().filter(|(_, argv)| argv[0] == "image").count(), 1);
+    }
+
+    #[test]
+    fn prune_output_keeps_the_tail() {
+        let long = format!("line\n{}", "x".repeat(super::PRUNE_OUTPUT_CAP));
+        let capped = super::capped_output(&long);
+        assert!(capped.len() <= super::PRUNE_OUTPUT_CAP + 4);
+        assert!(capped.starts_with('…'));
+        assert_eq!(super::capped_output("short"), "short");
     }
 
     use super::{

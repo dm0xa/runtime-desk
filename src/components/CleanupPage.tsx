@@ -30,6 +30,8 @@ type Props = {
   report: CleanupReport | null;
   loading: boolean;
   busy: boolean;
+  /** A prune is already running elsewhere; its card in the corner shows the progress. */
+  pruneRunning: boolean;
   profile: string;
   running: boolean;
   /** When the report on screen was read; the page keeps it for a minute before re-reading. */
@@ -156,7 +158,7 @@ function SkeletonRows({ rows }: { rows: number }) {
   );
 }
 
-export function CleanupPage({ report, loading, busy, profile, running, readAt, onPrune, onRescan, onRemoveImage, onRemoveVolume, onRemoveContainer, onInvestigate }: Props) {
+export function CleanupPage({ report, loading, busy, pruneRunning, profile, running, readAt, onPrune, onRescan, onRemoveImage, onRemoveVolume, onRemoveContainer, onInvestigate }: Props) {
   const [kindFilter, setKindFilter] = useState<"all" | ObjectKind>("all");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const images = report?.images ?? [];
@@ -446,7 +448,8 @@ export function CleanupPage({ report, loading, busy, profile, running, readAt, o
             </div>
           )}
           <div className="cleanup-b-rail-actions">
-            <button className="btn primary" disabled={busy || candidates.length === 0} onClick={onPrune} title="Review every category in the prune dialog">
+            <button className="btn primary" disabled={busy || pruneRunning || candidates.length === 0} onClick={onPrune}
+              title={pruneRunning ? "A prune is already running — its progress is in the corner" : "Review every category in the prune dialog"}>
               <BroomIcon size={14} />
               {candidates.length === 0 ? "Nothing to prune" : `Review & prune ${fmtSize(reclaimable)}…`}
             </button>
