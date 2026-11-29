@@ -643,6 +643,32 @@ async fn open_url_cmd(url: String) -> R<String> {
     .await
 }
 
+/// A bind mount's source is a host path, so the mount list can reveal it in Finder. Only an
+/// absolute path is accepted: `open` reads a leading dash as a flag, and a scheme (`file:`,
+/// `smb:`) would hand the click to another app instead of the folder.
+fn is_openable_path(path: &str) -> bool {
+    path.starts_with('/') && path.len() > 1 && !path.chars().any(char::is_control)
+}
+
+#[tauri::command]
+async fn open_path_cmd(path: String) -> R<String> {
+    if !is_openable_path(&path) {
+        return Err("only absolute host paths can be opened".into());
+    }
+    let target = std::path::PathBuf::from(&path);
+    if !target.exists() {
+        return Err(format!("{path} does not exist on the host"));
+    }
+    blocking(move || {
+        std::process::Command::new("open")
+            .arg(&target)
+            .output()
+            .map(|_| format!("Opened {path}"))
+            .map_err(|e| e.to_string())
+    })
+    .await
+}
+
 #[tauri::command]
 fn model_serve_status_cmd(state: tauri::State<'_, ServeState>) -> Vec<(String, u32)> {
     state.0.lock().map(|m| m.iter().map(|(k, v)| (k.clone(), *v)).collect()).unwrap_or_default()
@@ -952,7 +978,7 @@ pub fn run() {
             version_cmd, template_cmd, ssh_config_cmd,
             model_run_cmd, prune_cmd, update_cmd, nerdctl_install_cmd,
             profile_config_cmd, model_list_cmd, model_pull_cmd, model_setup_cmd, model_chat_cmd,
-            model_serve_start_cmd, model_serve_stop_cmd, model_serve_status_cmd, open_url_cmd,
+            model_serve_start_cmd, model_serve_stop_cmd, model_serve_status_cmd, open_url_cmd, open_path_cmd,
             list_containers_cmd, list_images_cmd, image_platforms_cmd, list_volumes_cmd, list_networks_cmd, container_action_cmd, container_logs_cmd, container_detail_cmd, container_details_cmd, image_detail_cmd, volume_detail_cmd, volume_sizes_cmd, volume_contents_cmd, container_stats_cmd, container_stats_one_cmd, container_update_memory_cmd, network_map_cmd, network_detail_cmd,
             inspect_cmd, image_pull_cmd, image_remove_cmd, volume_remove_cmd, network_remove_cmd, docker_prune_cmd, disk_usage_cmd, cleanup_report_cmd,
             system_status_cmd, set_profile_cmd, compose_list_cmd, lima_vms_cmd,
@@ -976,7 +1002,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{best_work_area, fit_to_work_area, fits_inside, is_openable_url, pid_alive};
+    use super::{best_work_area, fit_to_work_area, fits_inside, is_openable_path, is_openable_url, pid_alive};
 
     /// The liveness probe is what stops a PID file from advertising a server that died with the
     /// previous launch, so `model_serve_status_cmd` cannot list a PID that `kill -0` rejects.
@@ -998,6 +1024,22 @@ mod tests {
         assert!(!is_openable_url("http://"));
         assert!(!is_openable_url("https://host/pa th"));
         assert!(!is_openable_url("http://host/\n"));
+    }
+
+    #[test]
+    fn folder_opener_accepts_host_paths_only() {
+        assert!(is_openable_path("/Users/me/project"));
+        // Spaces are legal in a path; `open` takes the whole argument, unlike a URL.
+        assert!(is_openable_path("/Users/me/My Projects/egress-ca"));
+        assert!(!is_openable_path(""));
+        // A bare `/` is the volume root, not a mount source worth revealing.
+        assert!(!is_openable_path("/"));
+        assert!(!is_openable_path("relative/dir"));
+        // `open` would read this as a flag, and a scheme leaves the folder for another app.
+        assert!(!is_openable_path("-a Calculator"));
+        assert!(!is_openable_path("file:///Users/me/.ssh"));
+        assert!(!is_openable_path("smb://host/share"));
+        assert!(!is_openable_path("/tmp/a\nb"));
     }
 
     #[test]

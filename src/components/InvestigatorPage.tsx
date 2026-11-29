@@ -16,12 +16,14 @@ import type {
 } from "../types";
 import { fmtBytes, fmtDateTime, fmtSize, fmtSpan, parseHumanBytes } from "../lib/format";
 import { isKubernetesName } from "../lib/origin";
+import { isHostPath } from "../lib/openPath";
 import { startStatsStream } from "../lib/stats";
 import { activitySeriesFor, activitySnapshot, subscribeActivity, type ActivitySnapshot } from "../lib/activity";
 import { PRESSURE_PCT } from "../lib/memoryGuard";
 import { useLiveWindow } from "../lib/liveWindow";
 import { addTag, removeTag, subscribeTags, tagsFor, type TagKind } from "../lib/tags";
 import { PortChips } from "./PortChips";
+import { OpenInFinder } from "./OpenInFinder";
 import { VolumeContents } from "./VolumeContents";
 import { FactsGroup, Row } from "./Facts";
 import { GroupStackChart } from "./GroupChart";
@@ -787,9 +789,12 @@ function GroupFootprint({ rows, images, imageArch, imageDigest, volSizes, stale,
       <div className="inv-group">
         <div className="inv-group-title">Bind mounts<span className="inv-count">{bindPaths.length}</span></div>
         {bindPaths.length === 0 ? <span className="muted">none</span> : bindPaths.map((mount) => (
-          <div className="inv-row inv-mount" key={`${mount.source}-${mount.destination}`}>
-            <code>{pathWithBreaks(mount.source)}</code>
-            <span className="muted">→ {mount.destination} · {mount.mode || "rw"}</span>
+          <div className="inv-row inv-mount inv-mount-host" key={`${mount.source}-${mount.destination}`}>
+            <div className="inv-mount-body">
+              <code>{pathWithBreaks(mount.source)}</code>
+              <span className="muted">→ {mount.destination} · {mount.mode || "rw"}</span>
+            </div>
+            {isHostPath(mount.kind, mount.source) && <OpenInFinder path={mount.source} />}
           </div>
         ))}
       </div>
@@ -1491,6 +1496,16 @@ export function InvestigatorPage({ subject, containers, images, volumes, network
                       <span className="muted">→ {m.destination} · {m.kind === "volume" ? (m.mode || "rw") : m.kind}</span>
                     </>
                   );
+                  // A bind source is a host folder: it gets the Finder glyph. A volume is a
+                  // name the VM holds, so that row keeps navigating to the volume page.
+                  if (isHostPath(m.kind, m.source)) {
+                    return (
+                      <div key={`${m.source}-${m.destination}`} className="inv-row inv-mount inv-mount-host">
+                        <div className="inv-mount-body">{body}</div>
+                        <OpenInFinder path={m.source} />
+                      </div>
+                    );
+                  }
                   return linked
                     ? <button key={`${m.source}-${m.destination}`} className="inv-link inv-mount" onClick={() => onNavigate({ kind: "volume", id: m.source })}>{body}</button>
                     : <div key={`${m.source}-${m.destination}`} className="inv-row inv-mount">{body}</div>;

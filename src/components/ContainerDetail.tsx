@@ -2,11 +2,13 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ContainerDetail as Detail, ContainerStat } from "../types";
 import { isKubernetesName } from "../lib/origin";
+import { isHostPath } from "../lib/openPath";
 import { fmtBytes, fmtDateTime } from "../lib/format";
 import { PortChips } from "./PortChips";
 import { FactsGroup, Row } from "./Facts";
 import { BracesIcon, FingerprintIcon, PlayIcon, RestartIcon, StopIcon, TerminalIcon } from "./icons";
 import { InspectModal } from "./InspectModal";
+import { OpenInFinder } from "./OpenInFinder";
 
 /** Commands per runtime. Podman answers with the same `ContainerDetail` and `ContainerStat`
  *  shapes, so the row is one component for both lists instead of a second vocabulary. */
@@ -169,6 +171,7 @@ export function ContainerDetail({ id, name, ports, running, onLogs, onAction, on
               ? detail.mounts.map((m) => (
                   <span className="cd-chip" key={`${m.source}-${m.destination}`}>
                     <code>{m.source || "(anonymous)"}</code><span className="muted"> → {m.destination} · {m.kind}</span>
+                    {isHostPath(m.kind, m.source) && <OpenInFinder path={m.source} size={12} />}
                   </span>
                 ))
               : <span className="muted">none</span>}
