@@ -4,10 +4,48 @@ import { fmtBytes, fmtSize, fmtSpan } from "../lib/format";
 import { isKubernetesName } from "../lib/origin";
 import { memoryPressure } from "../lib/memoryGuard";
 import { useLiveWindow } from "../lib/liveWindow";
+import type { ContainerStat } from "../types";
 import { Sparkline } from "./Sparkline";
 import { ChartAxis } from "./ChartAxis";
 import { WindowSwitch } from "./WindowSwitch";
+import { SortableTh } from "./SortTh";
 import { FingerprintIcon } from "./icons";
+
+/** Columns the container table can be ordered by. */
+type SortKey = "name" | "cpu" | "mem" | "net" | "block" | "pids";
+/** The chosen order belongs to the reader, so it survives tab switches, relaunches and a
+ *  profile change — same `runtimeDesk.*` store as the window and the tab. */
+const SORT_STORE_KEY = "runtimeDesk.activitySort";
+/** A first click on a metric wants the busiest container at the top; a name wants A→Z. */
+const FIRST_DIR: Record<SortKey, 1 | -1> = { name: 1, cpu: -1, mem: -1, net: -1, block: -1, pids: -1 };
+/** How the order reads in the panel subtitle. */
+const SORT_LABEL: Record<SortKey, string> = { name: "name", cpu: "CPU", mem: "memory", net: "network", block: "block I/O", pids: "PIDs" };
+
+type Sort = { key: SortKey; dir: 1 | -1 };
+
+/** The remembered order, or CPU highest-first — the order the table shipped with. */
+function savedSort(): Sort {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SORT_STORE_KEY) ?? "null") as { key?: unknown; dir?: unknown } | null;
+    if (raw && typeof raw.key === "string" && raw.key in FIRST_DIR && (raw.dir === 1 || raw.dir === -1)) {
+      return { key: raw.key as SortKey, dir: raw.dir };
+    }
+  } catch { /* private mode, or a value an older build wrote */ }
+  return { key: "cpu", dir: -1 };
+}
+
+/** What a header sorts by. I/O reads the sum of both directions: the cell prints the pair,
+ *  and "busiest" means the total, not whichever half happens to be listed first. */
+function sortValue(s: ContainerStat, key: SortKey): string | number {
+  switch (key) {
+    case "name": return s.name.toLowerCase();
+    case "cpu": return s.cpu;
+    case "mem": return s.mem;
+    case "net": return s.net_rx + s.net_tx;
+    case "block": return s.block_read + s.block_write;
+    case "pids": return s.pids;
+  }
+}
 
 export function ActivityPage({ toolOk, profileRunning, profile, vmMemoryBytes, onInvestigate }: {
   toolOk: boolean;
@@ -21,8 +59,24 @@ export function ActivityPage({ toolOk, profileRunning, profile, vmMemoryBytes, o
   const [snap, setSnap] = useState<ActivitySnapshot>(() => activitySnapshot());
   useEffect(() => subscribeActivity(() => setSnap(activitySnapshot())), []);
   const win = useLiveWindow();
+  const [sort, setSort] = useState<Sort>(savedSort);
+  useEffect(() => {
+    try { localStorage.setItem(SORT_STORE_KEY, JSON.stringify(sort)); } catch { /* private mode */ }
+  }, [sort]);
+  /** A new column takes its own first direction; the same column flips. */
+  const toggleSort = (key: SortKey) => setSort((prev) => (prev.key === key
+    ? { key, dir: prev.dir === 1 ? -1 : 1 }
+    : { key, dir: FIRST_DIR[key] }));
 
-  const stats = [...snap.stats].sort((a, b) => b.cpu - a.cpu);
+  // Ties fall back to the name, so rows do not swap places on every tick when the metric
+  // is equal (the common case: several idle containers at 0.0%).
+  const stats = [...snap.stats].sort((a, b) => {
+    const av = sortValue(a, sort.key);
+    const bv = sortValue(b, sort.key);
+    if (av < bv) return -sort.dir;
+    if (av > bv) return sort.dir;
+    return a.name.localeCompare(b.name);
+  });
   const totalCpu = stats.reduce((n, s) => n + s.cpu, 0);
   const totalMem = stats.reduce((n, s) => n + s.mem, 0);
   const netRx = stats.reduce((n, s) => n + s.net_rx, 0);
@@ -164,7 +218,9 @@ export function ActivityPage({ toolOk, profileRunning, profile, vmMemoryBytes, o
               <p className="muted">
                 {loading
                   ? "Waiting for the first sample."
-                  : `${stats.length} running · sorted by CPU; every sparkline shares one scale.`}
+                  : `${stats.length} running · sorted by ${SORT_LABEL[sort.key]}, ${sort.key === "name"
+                    ? (sort.dir === 1 ? "A→Z" : "Z→A")
+                    : (sort.dir === -1 ? "highest first" : "lowest first")}; every sparkline shares one scale.`}
               </p>
             </div>
           </div>
@@ -173,14 +229,17 @@ export function ActivityPage({ toolOk, profileRunning, profile, vmMemoryBytes, o
             <table className="table activity-table">
               <thead>
                 <tr>
-                  <th>Container</th>
-                  <th title={`CPU over the last ${fmtSpan(win)}, one vertical scale shared by every row`}>
+                  <SortableTh active={sort.key === "name"} dir={sort.dir} onToggle={() => toggleSort("name")}>Container</SortableTh>
+                  <SortableTh
+                    active={sort.key === "cpu"} dir={sort.dir} onToggle={() => toggleSort("cpu")}
+                    title={`CPU over the last ${fmtSpan(win)}, one vertical scale shared by every row`}
+                  >
                     CPU history <span className="activity-scale">0–{rowCeiling.toFixed(1)}%</span>
-                  </th>
-                  <th>Memory</th>
-                  <th>Network I/O</th>
-                  <th>Block I/O</th>
-                  <th>PIDs</th>
+                  </SortableTh>
+                  <SortableTh active={sort.key === "mem"} dir={sort.dir} onToggle={() => toggleSort("mem")} title="Memory in use, not its share of the limit">Memory</SortableTh>
+                  <SortableTh active={sort.key === "net"} dir={sort.dir} onToggle={() => toggleSort("net")} title="Received plus sent since the container started">Network I/O</SortableTh>
+                  <SortableTh active={sort.key === "block"} dir={sort.dir} onToggle={() => toggleSort("block")} title="Read plus written since the container started">Block I/O</SortableTh>
+                  <SortableTh active={sort.key === "pids"} dir={sort.dir} onToggle={() => toggleSort("pids")}>PIDs</SortableTh>
                   <th className="activity-actions">Actions</th>
                 </tr>
               </thead>

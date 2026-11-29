@@ -8,6 +8,7 @@ import { VolumeTreemap } from "./VolumeTreemap";
 import { fmtSize, fmtDateTime } from "../lib/format";
 import { ConfirmButton } from "./ConfirmButton";
 import { NetworkGraph } from "./NetworkGraph";
+import { SortableTh } from "./SortTh";
 import { RowMenu } from "./RowMenu";
 import { Select } from "./Select";
 import { LogsModal } from "./LogsModal";
@@ -158,17 +159,13 @@ export function PodmanPage({ section, search, refreshNonce, netView, machine, al
       return { ...prev, [table]: { key, dir: cur && cur.key === key ? (cur.dir === 1 ? -1 : 1) : 1 } };
     });
   }
+  /** Binds the shared header to this page's per-table sort state. */
   function SortTh({ table, k, children }: { table: string; k: string; children: string }) {
     const s = sorts[table];
-    const active = s?.key === k;
     return (
-      <th aria-sort={active ? (s!.dir === 1 ? "ascending" : "descending") : "none"}>
-        <button type="button" className="th-sort" onClick={() => toggleSort(table, k)}
-          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleSort(table, k); } }}>
-          {children}
-          {active ? <span className={`sort-arrow ${s.dir === 1 ? "up" : "down"}`} aria-hidden="true" /> : ""}
-        </button>
-      </th>
+      <SortableTh active={s?.key === k} dir={s?.dir ?? 1} onToggle={() => toggleSort(table, k)}>
+        {children}
+      </SortableTh>
     );
   }
   function sorted<T>(table: string, rows: T[], get: (row: T, key: string) => string | number): T[] {

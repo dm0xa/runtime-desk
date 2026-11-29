@@ -93,7 +93,7 @@ Two panels, both streamed at about 1 Hz from one `docker stats` child (a two-sec
 
 **Live totals** holds the fleet numbers: a total-CPU chart sized by the window switch, then a strip — CPU, memory, network received/sent, block I/O read/written, PIDs — with network and block I/O cumulative since each container started, then memory and network receive **rate** (bytes per second) charts. The switch above them picks **2 min** (120 one-second samples) or **10 min** (600); the choice is shared by Activity, a container's Performance and a Compose group, and is remembered across launches.
 
-**Containers** is the per-container table, headed `N running · sorted by CPU; every sparkline shares one scale.`: a CPU sparkline over the same window, memory against its limit, network I/O, block I/O and PIDs per row on one `0–N%` scale.
+**Containers** is the per-container table, headed `N running · sorted by <column>; every sparkline shares one scale.`: a CPU sparkline over the same window, memory against its limit, network I/O, block I/O and PIDs per row on one `0–N%` scale. Every header except Actions sorts: a first click takes a metric busiest-first (a name A→Z), the next flips it, ties read A→Z, and the chosen column and direction are remembered across launches. Network and block I/O sort by the sum of both directions.
 
 Each chart has its own ceiling: total CPU from 100%, rising when a container exceeds one core; memory and network scale to their window peak. Every plot carries a time axis under it (`6 s ago … now`), so the frame is readable without decoding the caption. Until the window fills the span stretches across the card with its share stated (`8 s of 2 min recorded`); a full window prints `peak N% · 2 min window`.
 
