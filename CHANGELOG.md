@@ -6,6 +6,17 @@ is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the versions are
 
 ## Unreleased
 
+## 1.9.0 — 2026-11-29
+
+### Added
+
+- **A bind mount opens in Finder.** A folder glyph beside a host mount reveals it, and a path that no longer exists turns red with the reason.
+- **Activity sorts by any column, and remembers it.** Click a header to order by name, CPU, memory, network, block I/O or PIDs; click again to flip, and the order survives relaunch.
+
+### Changed
+
+- **Pruning runs in the background.** The dialog closes when it starts and a corner card names each stage; minimize it to a pill and keep using every page. A profile switch can no longer send the rest of a run to another VM.
+
 ## 1.8.1 — 2026-11-22
 
 ### Changed
